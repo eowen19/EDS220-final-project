@@ -1,0 +1,292 @@
+---
+title: Assessment of Urban Heat around LA28 Olympic Facilities
+jupyter: python3
+---
+
+## Author: Elyse Owen
+## GitHub Repository Link: https://github.com/eowen19/EDS220-final-project
+
+
+## About
+### Context
+In the summer of 2028, Los Angeles will host the Summer Olympic Games, and already the concern around urban heat during the Games is rising. This analysis looks at average surface temperatures across Los Angeles between June and September of 2026, and compares those averages to the specific temperatures at venues slated for the Games. 
+
+### Purpose
+The purpose of this analysis is to understand the average surface temperature of the greater Los Angeles area and place that into comparative context with the existing facilities designated for the 2028 Summer Olympic Games. The resulting map will show the facilities that have average surface temperatures that are either above or below the surrounding areas average. 
+
+### Highlights
+- Isolating the long-wave infrared band to highlight surface temperature
+- Creating a for loop to calculate the average surface temperature within 500m of each LA28 facility
+- Transforming the output of the for loop into a dataframe
+- Plotting the resulting dataframe into a map of greater Los Angeles to identify where the highest and lowest average temperature facilities are
+
+### About the Data
+- The LA urban area perimeter was sourced from the U.S. Census Bureau. The urban area can be found as 'Los Angeles--Long Beach--Anaheim'. The full dataset can be accessed here: https://www.census.gov/cgi-bin/geo/shapefiles/index.php?year=2026&layergroup=Urban+Areas 
+- The LA28 Facilities dataset originates from the official LA28 venue list, and is cross-referenced with Wikipedia. It can be accessed via Google Drive here: https://drive.google.com/drive/folders/1USqhiMLyN8GE05B8WJmHabviJGnmAsLP 
+- The Landsat Collection 2 Level 2 Surface Temperature data is accessed via the Microsoft Planetary Computer STAC catalogue. The specific band used is lwir11. 
+
+### References
+Landsat Collection 2 Level-2. _Landsat 8_[Dataset]. Microsoft Planetary Computer. https://planetarycomputer.microsoft.com/dataset/landsat-c2-l2 
+
+LA28. _2028 OLYMPIC & PARALYMPIC COMPETITION VENUES_ (2026). https://la28.org/en/games-plan/venues.html
+
+U.S. Census Bureau (2025). _2020 Urban Areas (current) (2026)_[Dataset]. U.S. Census Bureau. https://www.census.gov/cgi-bin/geo/shapefiles/index.php?year=2026&layergroup=Urban+Areas  
+
+## Import Libraries and Data
+
+```{python}
+# Import libraries
+import os
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+import geopandas as gpd
+import rioxarray as rioxr
+from shapely import box # makes polygon
+from shapely.geometry import shape   
+
+
+import pystac_client # connect to stac
+import planetary_computer # specific library for planetary image
+
+from IPython.display import Image # display pretty image
+import matplotlib.patches as mpatches
+
+import contextily as ctx # basemap
+```
+
+```{python}
+# Import data with `gpd.read_file` and `pd.read_csv`
+urban_areas = gpd.read_file(os.path.join('data', 'tl_2026_us_uac20', 'tl_2026_us_uac20.shp'))
+la28_facilities = pd.read_csv(os.path.join('data','la28-facilities.csv'))
+```
+
+## Explore the data
+
+```{python}
+# Isolate urban areas to the Los Angeles wider areas
+la_urban = urban_areas[urban_areas['NAMELSAD20']=='Los Angeles--Long Beach--Anaheim, CA Urban Area']
+la_urban.head()
+```
+
+- The `la_urban` dataset contains 1 row and 13 columns. Those columns include unique identifiers, GEOIDs, and US Census identifiers, as well as a geometry column containing a multipolygon. The dataset has a CRS of EPSG:4269. 
+- The  `la28_facilities` dataset has 19 rows and 6 columns - each row contains one facility within the greater Los Angeles area that will be used for the 2028 Summer Olympics. The columns contain details on the (current) facility name, the venue name it will have for the Summer Olympics, the city it is in, the sports that will take place there, and the latitude/longitude values. 
+
+```{python}
+# Check the CRS of the `la_urban`
+print(la_urban.crs)
+```
+
+```{python}
+# Create a bounding box of Los Angeles
+la_bbox = list(la_urban.to_crs('epsg:4269').total_bounds)
+```
+
+## Access Landsat data via the STAC Catalogue
+
+```{python}
+# Open MPC data catalog
+catalog = pystac_client.Client.open(
+    "https://planetarycomputer.microsoft.com/api/stac/v1",
+    modifier=planetary_computer.sign_inplace,
+)
+```
+
+```{python}
+# Search within the MPC data catalog for the Landsat Collection 2 Level 2
+search = catalog.search(
+    collections=['landsat-c2-l2'],
+    bbox=la_bbox,
+    datetime=['2026-06-01','2026-09-30'],
+    query={'eo:cloud_cover': {'lt': 10}},
+)
+items = search.item_collection()
+```
+
+```{python}
+#Create geometry column for LA facilities
+points = gpd.points_from_xy(la28_facilities['lon'], la28_facilities['lat'])
+
+#Convert LA Facilities DataFrame to GeoDataFrame
+la_facilities = gpd.GeoDataFrame(la28_facilities,      # Data
+geometry=points,    # Specify geometry column
+crs='EPSG:4326' )    # Specify CRS
+```
+
+```{python}
+# Add the CRS to the `la_facilities` dataframe
+la_facilities = la_facilities.to_crs('epsg:4326')
+
+for item in items:
+    footprint = shape(item.geometry)
+    print(item.id,
+          item.properties['eo:cloud_cover'],
+          'covers all facilities:', la_facilities.within(footprint).all())
+```
+
+```{python}
+# Get first item in the catalog search
+item = items[10]
+type(item)
+```
+
+```{python}
+# Extract long-wave infrared band
+lwir = rioxr.open_rasterio(item.assets['lwir11'].href, masked=True)
+```
+
+## Explore and manipulate Landsat data
+
+```{python}
+# Match `la_urban` CRS to `lwir` CRS
+la_urban = la_urban.to_crs(lwir.rio.crs)
+```
+
+```{python}
+# Clip `lwir` to `la_urban` geometry
+lwir_clip = lwir.rio.clip(la_urban.geometry, crs=la_urban.crs, drop = True)
+```
+
+```{python}
+# Plot the clipped `la_urban` to `lwir_clip`
+fig, ax = plt.subplots(1,1, figsize=(10,8))
+
+lwir_clip.plot(ax=ax, cmap='magma')
+
+la_urban.plot(ax=ax, linewidth=2, color='black', alpha=0.5)
+
+la_facilities.plot(ax=ax, color='black', markersize=20)
+
+# Display figure
+plt.show()
+```
+
+```{python}
+# Extract `lwir11` scale and offset values
+item.assets['lwir11'].extra_fields['raster:bands']
+# Convert integers to temperature in Kelvin
+lwir_temp_k = lwir_clip* 0.00341802 + 149.0 
+# Convert temperature in Kelvin to temperature in Celsius
+lwir_temp_c = lwir_temp_k - 273.15
+lwir_temp_c
+```
+
+## Merge datasets together
+
+```{python}
+# Match the `la_facilities` CRS to the `lwir` CRS
+la_facilities_geometry = la_facilities.geometry
+la_facilities_geo = la_facilities_geometry.to_crs(lwir.rio.crs) # Changes facilities CRS from geographic to projected
+```
+
+```{python}
+# Check that `la_facilities` CRS matches with `lwir` CRS
+assert la_facilities_geo.crs == lwir.rio.crs
+
+# Calculate average surface temperature across Los Angeles in Celsius
+la_avg_temp_c = float(lwir_temp_c.mean())
+```
+
+## Develop for loop to iterate over average temperature calculations
+
+```{python}
+# Create loop to calculate temperature in Celsius around each LA28 venue
+# Calculate difference between surface temperature at venue and average Los Angeles surface temperature
+# Create dataframe of final outputs
+loop_output = []
+for i in range(len(la_facilities_geo)):
+    one_facility = la_facilities_geo.iloc[[i]]
+    buffer_facility = one_facility.buffer(500)
+    lwir_facility = lwir_temp_c.rio.clip(buffer_facility.geometry, crs = la_facilities_geo.crs)
+    facility_mean_c = float(lwir_facility.mean())
+    diff_c = facility_mean_c - la_avg_temp_c
+    loop_output.append({
+        'facility': la_facilities['facility'].iloc[i],
+        'diff_from_urban_c': diff_c,
+    })
+
+temp_diff_df = pd.DataFrame(loop_output)
+temp_diff_df
+```
+
+## Graph facility temperatures above/below the area average
+
+```{python}
+# Plot the surface temperature of each LA28 venue comparative to the average Los Angeles surface temperature
+plot_data = temp_diff_df.set_index('facility').sort_values('diff_from_urban_c')
+colors = ['tab:red' if d > 0 else 'tab:blue' for d in plot_data['diff_from_urban_c']]
+
+ax = plot_data['diff_from_urban_c'].plot.barh(figsize=(7, 7), color=colors)
+ax.axvline(0, color='black', linewidth=0.8)
+ax.set_xlabel(f'Mean surface temperature within 500 m minus urban average ({la_avg_temp_c:.1f} °C)')
+ax.set_ylabel('')
+ax.set_title('Surface temperature around LA28 facilities\n21 August 2026 at 18:28')
+plt.show()
+```
+
+```{python}
+#Create geometry column for Los Angeles 
+facilitiespoints = gpd.points_from_xy(la_facilities['lon'], la_facilities['lat'])
+#Convert `la_facilities` DataFrame to GeoDataFrame
+la_facilities_geo = gpd.GeoDataFrame(la_facilities,   # Data
+geometry=points,    # Specify geometry column
+crs='EPSG:4326'     # Specify CRS
+)
+```
+
+## Create final of surface temperature averages across facilities across the Los Angeles Urban Area
+
+```{python}
+# Plot LA28 venues across Los Angeles with colour-scaled map
+la_facilities_geo['diff_from_urban_c']= temp_diff_df['diff_from_urban_c']
+
+vmin = la_facilities_geo['diff_from_urban_c'].min()
+vmax = la_facilities_geo['diff_from_urban_c'].max()
+
+fig, ax = plt.subplots(figsize=(10, 8))
+
+la_facilities_geo.plot(
+ax=ax,
+column='diff_from_urban_c',    # color points by this column
+cmap='magma',
+vmin=vmin,
+vmax=vmax,
+markersize=60,
+edgecolor='white',
+legend=True,
+legend_kwds={'label': 'Difference from urban average (°C)',
+'extend': 'both'},
+)
+
+ax.set_axis_off()
+
+ax.set_title('Ground Surface Temperature within 500m of LA28 \ncompared to LA Urban Average on 21 August 2026',
+fontsize=11)
+
+ctx.add_basemap(ax, crs=la_facilities_geo.crs, source=ctx.providers.Esri.WorldImagery, attribution=False)
+#Display figure
+plt.show()
+```
+
+## Discussion
+
+### Data Selection and Summmaries
+The date selected for this analysis was 21 August 2026, with the specific scene from Landsat being captured at 18:28 (PDT). The facilities with the minimum differences from the average urban heat are the Peacock Theatre (-0.003C) and the Galen Centre (-0.06C). The facilities with the maximum differences from the average urban heat are the Fairplex (Knight Riders Cricket Grounds) (3.51C) and the Riviera Country Club (-10.15C)
+
+### Data Limitations 
+- Given the extent of this analysis, only one scene (and therefore day) was analysed - will this is still useful, it does not provide the complete picture of what the urban heat could look like in approximately 1.5 years, during the LA28 Games. 
+- Additionally, in regards to planning prior to the Games, there is no way to account for any temporary facilities, facilities not yet built, or facilities at/around the water. While this is unavoidable at this time, it does provide a less complete image. 
+
+### Methods Limitations
+- The calculations are based around the average temperatures, which supports the assumption that there are higher temperatures at least some facilities and surrounding areas. A more cumulative analysis would assess both average and maximum temperatures 
+- A factor that is not captured within the analysis is the amount of existing shade provisions, including indoor facilities and/or covered spectator stands. 
+
+### Results in Relation to Location and Facility Type
+- The facilities with the highest surface temperatures above the surrounding average appear to be the facilities that are the furthest inland and away from the coast. Two are to the northeast, with one being to the southeast, in relation to the majority of the facilities. 
+
+### Heat Mitigation Planning 
+- Fairplex, which will house the cricket tournaments, and also has the highest above average surface temperature, should be a focus for heat mitigations. Due to both its above average temperature and the length of time that goes into each cricket match, the risk of heat-induced medical emergencies of both atheletes and spectators is not insignificant. 
+- Santa Anita Park, which is also among the facilities with an above average surface temperature, will be home to the equestrian activities. Heat mitigation efforts will be incredibly important for both the humans and horses at the facility, as horses can overheat and become severely ill incredibly easily. 
+
