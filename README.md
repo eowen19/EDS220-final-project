@@ -22,6 +22,7 @@ This repo is organised in the following manner:
     LICENSE
     la_heat.html
     la_heat.pdf
+    la_heat.files
 
 # Data
 - The LA urban area perimeter was sourced from the U.S. Census Bureau. The urban area can be found as 'Los Angeles--Long Beach--Anaheim'. The full dataset can be accessed [here](https://www.census.gov/cgi-bin/geo/shapefiles/index.php?year=2026&layergroup=Urban+Areas)
